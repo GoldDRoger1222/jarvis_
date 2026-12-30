@@ -74,6 +74,13 @@
             android:label="Site Preview"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
+            android:name=".EngActivity"
+            android:exported="false"
+            android:label="Engineering Lab"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
         <service
             android:name=".JarvisService"
             android:exported="false"
