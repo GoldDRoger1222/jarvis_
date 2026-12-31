@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_ctrl">Control Center</string>
+    <string name="sc_eng">Engineering Lab</string>
+    <string name="sc_live">Jarvis Live</string>
+    <string name="sc_inv">Invention Lab</string>
+</resources>
