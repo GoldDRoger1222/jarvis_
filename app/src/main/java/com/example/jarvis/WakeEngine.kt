@@ -9,7 +9,9 @@ import org.json.JSONArray
 import org.vosk.Model
 import org.vosk.Recognizer
 import org.vosk.SpeakerModel
+import kotlin.math.sqrt
 
+/** Low-latency continuous local wake-word listener. Keep one instance alive while idle. */
 class WakeEngine(
     private val model: Model,
     private val spk: SpeakerModel?,
@@ -18,29 +20,31 @@ class WakeEngine(
     private val onInfo: (String) -> Unit
 ) {
     @Volatile private var run = false
+    @Volatile private var recorder: AudioRecord? = null
+    private var worker: Thread? = null
 
-    fun start() {
+    @Synchronized fun start() {
         if (run) return
         run = true
-        val t = Thread { loop() }
-        t.isDaemon = true
-        t.start()
+        worker = Thread({ loop() }, "Jarvis-WakeEngine").apply { isDaemon = true; start() }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         run = false
+        // Interrupt a blocking AudioRecord.read so the worker can release native resources.
+        try { recorder?.stop() } catch (_: Exception) {}
     }
 
     private fun grammar(): String = JSONArray(listOf(
-        "jarvis", "[unk]", "service", "travis", "harvest", "nervous", "hello", "okay", "yes", "no",
-        "hey", "the", "and", "you", "what", "why", "this", "that", "there", "have", "was", "are",
-        "for", "with", "not", "but", "can", "just", "like", "now", "come", "go", "ask", "carpet",
-        "charge", "garage", "marvel", "mavis", "jervis", "chess", "jar", "bus", "gas", "vice",
-        "advice", "marvin", "arvind", "starts", "darts", "parts")).toString()
+        "jarvis", "[unk]", "jarvice", "jervis", "javis", "service", "travis", "harvest",
+        "hello", "okay", "yes", "no", "hey", "the", "and", "you", "what", "why", "this",
+        "that", "there", "have", "was", "are", "for", "with", "not", "but", "can", "just",
+        "like", "now", "come", "go", "ask", "charge", "garage", "marvel", "mavis", "chess"
+    )).toString()
 
     private fun loop() {
         val rate = 16000
-        val chunk = 1600
+        val chunk = 800 // 50 ms: quicker wake response than the old 100 ms frames.
         var ar: AudioRecord? = null
         var rec: Recognizer? = null
         var agc: AutomaticGainControl? = null
@@ -48,122 +52,120 @@ class WakeEngine(
         try {
             val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT)
+            if (minBuf <= 0) throw IllegalStateException("Unsupported microphone format")
             val a = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, chunk * 8))
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf * 2, chunk * 12))
             ar = a
-            if (a.state != AudioRecord.STATE_INITIALIZED) {
-                onInfo("Mic open hoyni")
-                return
-            }
+            recorder = a
+            if (a.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Microphone did not initialize")
             try {
                 if (AutomaticGainControl.isAvailable()) {
-                    agc = AutomaticGainControl.create(a.audioSessionId)
-                    agc?.setEnabled(true)
+                    agc = AutomaticGainControl.create(a.audioSessionId)?.also { it.enabled = true }
                 }
-            } catch (e: Exception) {
-            }
+            } catch (_: Exception) {}
             try {
                 if (NoiseSuppressor.isAvailable()) {
-                    ns = NoiseSuppressor.create(a.audioSessionId)
-                    ns?.setEnabled(true)
+                    ns = NoiseSuppressor.create(a.audioSessionId)?.also { it.enabled = true }
                 }
-            } catch (e: Exception) {
-            }
-            val r = Recognizer(model, 16000f, grammar())
+            } catch (_: Exception) {}
+
+            val r = Recognizer(model, rate.toFloat(), grammar())
             rec = r
             r.setWords(true)
             if (spk != null) r.setSpeakerModel(spk)
             a.startRecording()
 
             val buf = ShortArray(chunk)
-            val pre = ArrayList<ShortArray>()
-            var noise = 60f
+            val pre = ArrayDeque<ShortArray>()
+            var noise = 75f
             var warm = 0
-            var inSp = false
-            var quiet = 0
-            var segN = 0
+            var inSpeech = false
+            var quietFrames = 0
+            var speechFrames = 0
             var gain = 1f
-            var bad = 0
-            val f = when (level) { 0 -> 1.8f; 2 -> 2.8f; else -> 2.2f }
-            val gmax = when (level) { 0 -> 12f; 2 -> 5f; else -> 8f }
-            val floor = if (level == 0) 80f else 110f
+            var badReads = 0
+            val sensitivity = when (level) { 0 -> 1.65f; 2 -> 2.25f; else -> 1.85f }
+            val minimum = when (level) { 0 -> 65f; 2 -> 105f; else -> 80f }
+            val maxGain = when (level) { 0 -> 7f; 2 -> 4f; else -> 5.5f }
 
             fun feed(src: ShortArray, len: Int, g: Float): Boolean {
                 val out = ShortArray(len)
                 for (i in 0 until len) {
-                    val v = src[i] * g
-                    out[i] = if (v > 32767f) Short.MAX_VALUE
-                    else if (v < -32768f) Short.MIN_VALUE
-                    else v.toInt().toShort()
+                    val v = src[i].toFloat() * g
+                    out[i] = v.coerceIn(-32768f, 32767f).toInt().toShort()
                 }
                 return r.acceptWaveForm(out, len)
             }
 
             while (run) {
-                val n = a.read(buf, 0, chunk)
+                val n = a.read(buf, 0, chunk, AudioRecord.READ_BLOCKING)
+                if (!run) break
                 if (n <= 0) {
-                    bad++
-                    if (bad > 50) {
-                        onInfo("Mic bondho hoye gese. Jarvis abar chalu koro")
-                        break
-                    }
-                    Thread.sleep(20)
+                    badReads++
+                    if (badReads >= 30) throw IllegalStateException("Microphone read repeatedly failed ($n)")
                     continue
                 }
-                bad = 0
+                badReads = 0
                 var sum = 0.0
-                for (i in 0 until n) sum += buf[i].toDouble() * buf[i]
-                val rms = Math.sqrt(sum / n).toFloat()
-                if (warm < 5) {
+                for (i in 0 until n) { val x = buf[i].toDouble(); sum += x * x }
+                val rms = sqrt(sum / n).toFloat()
+                if (warm < 12) {
                     noise = (noise * warm + rms) / (warm + 1)
                     warm++
+                    pre.addLast(buf.copyOf(n))
+                    if (pre.size > 6) pre.removeFirst()
                     continue
                 }
-                val voiced = rms > maxOf(noise * f, floor)
-                if (!inSp) {
+
+                val threshold = maxOf(minimum, noise * sensitivity)
+                val voiced = rms > threshold
+                if (!inSpeech) {
                     if (voiced) {
-                        inSp = true
-                        quiet = 0
-                        segN = 1
-                        gain = (2400f / maxOf(rms, 1f)).coerceIn(1f, gmax)
-                        var ep = false
-                        for (p in pre) if (feed(p, p.size, gain)) ep = true
-                        pre.clear()
-                        if (feed(buf, n, gain)) ep = true
-                        if (ep) {
-                            onSegment(r.result, segN * 100)
-                            inSp = false
+                        inSpeech = true
+                        quietFrames = 0
+                        speechFrames = 1
+                        gain = (3500f / maxOf(rms, 1f)).coerceIn(1f, maxGain)
+                        while (pre.isNotEmpty()) {
+                            val p = pre.removeFirst()
+                            feed(p, p.size, gain)
+                        }
+                        if (feed(buf, n, gain)) {
+                            onSegment(r.result, speechFrames * 50)
+                            inSpeech = false
                         }
                     } else {
-                        noise = noise * 0.97f + rms * 0.03f
-                        pre.add(buf.copyOf(n))
-                        if (pre.size > 3) pre.removeAt(0)
+                        // Slow noise-floor tracking prevents a brief voice from raising the threshold.
+                        noise = (noise * 0.985f + rms * 0.015f).coerceIn(35f, 1800f)
+                        pre.addLast(buf.copyOf(n))
+                        if (pre.size > 6) pre.removeFirst()
                     }
                 } else {
-                    val g = (2400f / maxOf(rms, 1f)).coerceIn(1f, gmax)
-                    gain = gain * 0.7f + g * 0.3f
-                    val ep = feed(buf, n, gain)
-                    segN++
-                    if (voiced) quiet = 0 else quiet++
-                    if (ep) {
-                        onSegment(r.result, segN * 100)
-                        inSp = false
-                    } else if (quiet >= 5 || segN > 30) {
-                        val res = r.finalResult
-                        if (segN <= 30) onSegment(res, segN * 100)
-                        inSp = false
+                    val targetGain = (3500f / maxOf(rms, 1f)).coerceIn(1f, maxGain)
+                    gain = gain * 0.8f + targetGain * 0.2f
+                    val endpoint = feed(buf, n, gain)
+                    speechFrames++
+                    if (voiced) quietFrames = 0 else quietFrames++
+                    if (endpoint || quietFrames >= 8 || speechFrames >= 50) {
+                        val result = if (endpoint) r.result else r.finalResult
+                        if (speechFrames >= 3) onSegment(result, speechFrames * 50)
+                        inSpeech = false
+                        quietFrames = 0
+                        speechFrames = 0
+                        pre.clear()
                     }
                 }
             }
         } catch (e: Exception) {
-            onInfo("Wake error: " + (e.message ?: ""))
+            if (run) onInfo("Wake mic error: ${e.message ?: "unknown"}")
         } finally {
-            try { ar?.stop() } catch (e: Exception) {}
-            try { ar?.release() } catch (e: Exception) {}
-            try { agc?.release() } catch (e: Exception) {}
-            try { ns?.release() } catch (e: Exception) {}
-            try { rec?.close() } catch (e: Exception) {}
             run = false
+            recorder = null
+            try { ar?.stop() } catch (_: Exception) {}
+            try { ar?.release() } catch (_: Exception) {}
+            try { agc?.release() } catch (_: Exception) {}
+            try { ns?.release() } catch (_: Exception) {}
+            try { rec?.close() } catch (_: Exception) {}
         }
     }
 }
