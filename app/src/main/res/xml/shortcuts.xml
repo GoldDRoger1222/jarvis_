@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ctrl"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_ctrl">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.jarvis"
+            android:targetClass="com.example.jarvis.ControlActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="eng"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_eng">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.jarvis"
+            android:targetClass="com.example.jarvis.EngActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="live"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_live">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.jarvis"
+            android:targetClass="com.example.jarvis.LiveActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="inv"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_inv">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.jarvis"
+            android:targetClass="com.example.jarvis.InventionActivity" />
+    </shortcut>
+</shortcuts>
