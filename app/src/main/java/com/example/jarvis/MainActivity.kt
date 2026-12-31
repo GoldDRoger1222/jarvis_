@@ -470,4 +470,113 @@ class MainActivity : Activity() {
             !JarvisService.running -> OrbView.OFF
             now < alertUntil -> OrbView.ALERT
             l.contains("dak shunchi") -> OrbView.IDLE
-            l.conta
+            l.contains("shunchi") || l.contains("listening") -> OrbView.LISTEN
+            l.contains("bhabi") || l.contains("thinking") -> OrbView.THINK
+            l.contains("bolchi") || l.contains("speaking") -> OrbView.SPEAK
+            else -> OrbView.IDLE
+        }
+        orb.invalidate()
+    }
+
+    private fun go(action: String?) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pending = action
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+            return
+        }
+        val intent = Intent(this, JarvisService::class.java).apply {
+            if (action != null) this.action = action
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+            refresh()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Jarvis start hoyni: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101) {
+            val action = pending
+            pending = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) go(action)
+            else Toast.makeText(this, "Jarvis chalate microphone permission dorkar", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun build(desc: String, modify: Boolean) {
+        val prompt = desc.trim()
+        if (prompt.isEmpty()) {
+            holoStatus.text = "Ki banabo likho"
+            return
+        }
+        val requestId = ++gen
+        holoStatus.text = "Toiri hocche... (10-40 second)"
+        val previous = if (modify && lastJson.isNotEmpty()) lastJson else null
+        thread {
+            try {
+                var generated = ""
+                var model: HoloModel? = null
+                var lastError: Exception? = null
+                repeat(2) {
+                    try {
+                        generated = HoloGen.generate(this, prompt, previous)
+                        model = HoloModel.parse(generated)
+                        return@repeat
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+                val result = model ?: throw (lastError ?: Exception("Model hoyni"))
+                val json = generated
+                runOnUiThread {
+                    if (requestId == gen) {
+                        lastJson = json
+                        prefs().edit().putString("hl", json).apply()
+                        holo.model = result
+                        holoStatus.text = "${result.name} | ${result.edgeCount} lines"
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (requestId == gen) holoStatus.text = "Error: ${(e.message ?: "Unknown error").take(160)}"
+                }
+            }
+        }
+    }
+
+    private fun demo(): String {
+        val parts = JSONArray()
+        parts.put(JSONObject().put("t", "tor").put("s", JSONArray(listOf(1.8, 0.22)))
+            .put("r", JSONArray(listOf(90.0, 0.0, 0.0))))
+        parts.put(JSONObject().put("t", "tor").put("s", JSONArray(listOf(1.2, 0.14)))
+            .put("r", JSONArray(listOf(90.0, 0.0, 0.0))))
+        parts.put(JSONObject().put("t", "sph").put("s", JSONArray(listOf(0.45, 0.45, 0.45))))
+        for (i in 0 until 10) {
+            val deg = i * 36.0
+            val angle = Math.toRadians(deg)
+            parts.put(JSONObject().put("t", "box")
+                .put("p", JSONArray(listOf(0.75 * cos(angle), 0.75 * sin(angle), 0.0)))
+                .put("s", JSONArray(listOf(0.3, 0.08, 0.08)))
+                .put("r", JSONArray(listOf(0.0, 0.0, deg))))
+        }
+        return JSONObject().put("name", "Arc Reactor").put("parts", parts).toString()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        JarvisService.onLog = { message -> runOnUiThread { if (::log.isInitialized) log.text = message } }
+        JarvisService.onStatus = { message -> runOnUiThread { if (::statusTv.isInitialized && ::orb.isInitialized) applyStatus(message) } }
+        if (JarvisService.logBuf.isNotEmpty()) log.text = JarvisService.logBuf.toString()
+        if (JarvisService.statusText.isNotEmpty()) applyStatus(JarvisService.statusText)
+        refresh()
+    }
+
+    override fun onPause() {
+        JarvisService.onLog = null
+        JarvisService.onStatus = null
+        super.onPause()
+    }
+}
