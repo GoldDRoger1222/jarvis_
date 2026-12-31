@@ -32,6 +32,7 @@
         </intent>
     </queries>
     <application
+        android:name=".JarvisApp"
         android:label="Jarvis"
         android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -40,6 +41,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
         <activity
             android:name=".HologramActivity"
@@ -81,6 +85,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity
+            android:name=".ControlActivity"
+            android:exported="false"
+            android:label="Control Center"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
         <service
             android:name=".JarvisService"
             android:exported="false"
@@ -96,6 +107,15 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_config" />
+        </service>
+        <service
+            android:name=".NotifListener"
+            android:exported="true"
+            android:label="Jarvis"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
     </application>
 </manifest>
